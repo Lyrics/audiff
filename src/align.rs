@@ -8,13 +8,13 @@ use rustfft::num_complex::Complex;
 use crate::audio::AudioBuffer;
 use crate::error::AudiffError;
 
-/// Alignment offset of the instrumental track relative to the full track.
+/// Alignment offset of the voiceless track relative to the full track.
 ///
 /// Sign convention:
-/// - Positive offset: the instrumental starts *later* on the full track's timeline
-///   (`full[t]` aligns with `inst[t - offset]`).
-/// - Negative offset: the instrumental has extra lead-in before the full track begins
-///   (`full[t]` aligns with `inst[t + |offset|]`).
+/// - Positive offset: the voiceless track starts *later* on the full track's timeline
+///   (`full[t]` aligns with `voiceless[t - offset]`).
+/// - Negative offset: the voiceless track has extra lead-in before the full track begins
+///   (`full[t]` aligns with `voiceless[t + |offset|]`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Offset {
     /// Offset specified in seconds (may be fractional or negative).
@@ -169,17 +169,17 @@ pub struct AlignmentResult {
     pub offset_secs: f64,
     /// Peak-to-sidelobe ratio (higher = stronger alignment lock; >8 is typically solid).
     pub confidence: f32,
-    /// `true` if the correlation peak had negative sign (inverted instrumental polarity).
+    /// `true` if the correlation peak had negative sign (inverted voiceless track polarity).
     pub inverted_polarity: bool,
 }
 
-/// Estimates the exact sample offset aligning `inst` to `full` using two-stage
+/// Estimates the exact sample offset aligning `voiceless` to `full` using two-stage
 /// regularized GCC-PHAT FFT cross-correlation.
 ///
 /// Both buffers must share the same `sample_rate`.
 pub fn find_alignment(
     full: &AudioBuffer,
-    inst: &AudioBuffer,
+    voiceless: &AudioBuffer,
     center_offset_samples: f64,
     search_window_secs: f64,
     sub_sample: bool,
@@ -187,13 +187,13 @@ pub fn find_alignment(
     if full.is_empty() {
         return Err(AudiffError::EmptyAudio("full"));
     }
-    if inst.is_empty() {
-        return Err(AudiffError::EmptyAudio("instrumental"));
+    if voiceless.is_empty() {
+        return Err(AudiffError::EmptyAudio("voiceless"));
     }
-    if full.sample_rate != inst.sample_rate {
+    if full.sample_rate != voiceless.sample_rate {
         return Err(AudiffError::InvalidOption(format!(
             "buffers must share a sample rate before alignment ({} vs {})",
-            full.sample_rate, inst.sample_rate
+            full.sample_rate, voiceless.sample_rate
         )));
     }
     if !search_window_secs.is_finite() || search_window_secs < 0.0 {
@@ -204,50 +204,52 @@ pub fn find_alignment(
 
     let sr = full.sample_rate;
     let full_mono = full.to_mono();
-    let inst_mono = inst.to_mono();
+    let voiceless_mono = voiceless.to_mono();
     let center = center_offset_samples.round() as i64;
     let search_samples = (search_window_secs * f64::from(sr)).round() as i64;
 
-    // Stage 1: Coarse search at 8x decimation over up to 60s of energetic instrumental audio.
+    // Stage 1: Coarse search at 8x decimation over up to 60s of energetic voiceless audio.
     const DECIM: usize = 8;
-    let coarse_offset =
-        if search_samples > 2_048 && full_mono.len() > DECIM * 64 && inst_mono.len() > DECIM * 64 {
-            let full_dec = decimate_box(&full_mono, DECIM);
-            let inst_dec = decimate_box(&inst_mono, DECIM);
-            let sr_dec = (sr as usize / DECIM).max(1);
-            let max_win_dec = sr_dec * 60;
-            let (inst_seg_start, inst_seg_len) = select_energetic_window(&inst_dec, max_win_dec);
+    let coarse_offset = if search_samples > 2_048
+        && full_mono.len() > DECIM * 64
+        && voiceless_mono.len() > DECIM * 64
+    {
+        let full_dec = decimate_box(&full_mono, DECIM);
+        let voiceless_dec = decimate_box(&voiceless_mono, DECIM);
+        let sr_dec = (sr as usize / DECIM).max(1);
+        let max_win_dec = sr_dec * 60;
+        let (seg_start, seg_len) = select_energetic_window(&voiceless_dec, max_win_dec);
 
-            let center_dec = center / DECIM as i64;
-            let search_dec = (search_samples / DECIM as i64) + 16;
+        let center_dec = center / DECIM as i64;
+        let search_dec = (search_samples / DECIM as i64) + 16;
 
-            if let Some((lag_dec, _, _)) = gcc_phat_search(
-                &full_dec,
-                &inst_dec,
-                inst_seg_start,
-                inst_seg_len,
-                center_dec,
-                search_dec,
-                false,
-            ) {
-                lag_dec.round() as i64 * DECIM as i64
-            } else {
-                center
-            }
+        if let Some((lag_dec, _, _)) = gcc_phat_search(
+            &full_dec,
+            &voiceless_dec,
+            seg_start,
+            seg_len,
+            center_dec,
+            search_dec,
+            false,
+        ) {
+            lag_dec.round() as i64 * DECIM as i64
         } else {
             center
-        };
+        }
+    } else {
+        center
+    };
 
     // Stage 2: Fine search at full sample rate around the coarse estimate.
     let fine_max_win = (sr as usize) * 30;
-    let (inst_seg_start, inst_seg_len) = select_energetic_window(&inst_mono, fine_max_win);
+    let (seg_start, seg_len) = select_energetic_window(&voiceless_mono, fine_max_win);
     let fine_radius = search_samples.min((DECIM as i64) * 256).max(256);
 
     let (offset_samples, confidence, inverted_polarity) = gcc_phat_search(
         &full_mono,
-        &inst_mono,
-        inst_seg_start,
-        inst_seg_len,
+        &voiceless_mono,
+        seg_start,
+        seg_len,
         coarse_offset,
         fine_radius,
         sub_sample,
@@ -255,7 +257,7 @@ pub fn find_alignment(
     .ok_or_else(|| AudiffError::NoOverlap {
         offset_samples: center,
         full_frames: full.num_frames(),
-        inst_frames: inst.num_frames(),
+        voiceless_frames: voiceless.num_frames(),
     })?;
 
     let integer_offset = offset_samples.round() as i64;

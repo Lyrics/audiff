@@ -2,7 +2,7 @@
 name = "audiff"
 version = "0.1.0"
 edition = "2024"
-description = "CLI tool and library for isolating vocals by diffing a full track against its instrumental"
+description = "CLI tool and library for isolating vocals by diffing a full track against a voiceless (instrumental) version"
 repository = "https://github.com/Lyrics/audiff"
 readme = "README.md"
 keywords = ["audio", "dsp", "vocals", "lyrics", "command-line"]

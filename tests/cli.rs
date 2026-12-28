@@ -43,7 +43,7 @@ fn cli_diffs_flac_with_manual_offset_to_wav() {
     }
 
     let full_path = dir.path().join("full.flac");
-    let inst_path = dir.path().join("inst.flac");
+    let voiceless_path = dir.path().join("voiceless.flac");
     let out_path = dir.path().join("vocals.wav");
 
     write_file(
@@ -55,7 +55,7 @@ fn cli_diffs_flac_with_manual_offset_to_wav() {
     .unwrap();
     write_file(
         &AudioBuffer::new(sr, vec![inst_l, inst_r]).unwrap(),
-        &inst_path,
+        &voiceless_path,
         OutputFormat::Flac,
         BitDepth::Int24,
     )
@@ -64,7 +64,7 @@ fn cli_diffs_flac_with_manual_offset_to_wav() {
     let status = Command::new(env!("CARGO_BIN_EXE_audiff"))
         .args([
             full_path.to_str().unwrap(),
-            inst_path.to_str().unwrap(),
+            voiceless_path.to_str().unwrap(),
             "-t",
             "100ms",
             "-l",
@@ -107,7 +107,7 @@ fn cli_auto_aligns_negative_offset_and_outputs_flac() {
     }
 
     let full_path = dir.path().join("full.wav");
-    let inst_path = dir.path().join("inst.wav");
+    let voiceless_path = dir.path().join("voiceless.wav");
     let out_path = dir.path().join("vocals.flac");
 
     write_file(
@@ -119,7 +119,7 @@ fn cli_auto_aligns_negative_offset_and_outputs_flac() {
     .unwrap();
     write_file(
         &AudioBuffer::new(sr, vec![inst_mono]).unwrap(),
-        &inst_path,
+        &voiceless_path,
         OutputFormat::Wav,
         BitDepth::Int24,
     )
@@ -128,7 +128,7 @@ fn cli_auto_aligns_negative_offset_and_outputs_flac() {
     let output = Command::new(env!("CARGO_BIN_EXE_audiff"))
         .args([
             full_path.to_str().unwrap(),
-            inst_path.to_str().unwrap(),
+            voiceless_path.to_str().unwrap(),
             "--auto-align",
             "-o",
             out_path.to_str().unwrap(),
@@ -170,7 +170,7 @@ fn cli_outputs_mp3_and_rejects_unknown_extension() {
     let full_r: Vec<f32> = inst_r.iter().zip(&vocal).map(|(i, v)| i + v).collect();
 
     let full_path = dir.path().join("full.wav");
-    let inst_path = dir.path().join("inst.wav");
+    let voiceless_path = dir.path().join("voiceless.wav");
     let out_mp3 = dir.path().join("vocals.mp3");
     let out_bad = dir.path().join("vocals.xyz");
 
@@ -183,7 +183,7 @@ fn cli_outputs_mp3_and_rejects_unknown_extension() {
     .unwrap();
     write_file(
         &AudioBuffer::new(sr, vec![inst_l, inst_r]).unwrap(),
-        &inst_path,
+        &voiceless_path,
         OutputFormat::Wav,
         BitDepth::Int16,
     )
@@ -192,7 +192,7 @@ fn cli_outputs_mp3_and_rejects_unknown_extension() {
     let output = Command::new(env!("CARGO_BIN_EXE_audiff"))
         .args([
             full_path.to_str().unwrap(),
-            inst_path.to_str().unwrap(),
+            voiceless_path.to_str().unwrap(),
             "--bitrate",
             "256",
             "-o",
@@ -215,11 +215,79 @@ fn cli_outputs_mp3_and_rejects_unknown_extension() {
     let bad = Command::new(env!("CARGO_BIN_EXE_audiff"))
         .args([
             full_path.to_str().unwrap(),
-            inst_path.to_str().unwrap(),
+            voiceless_path.to_str().unwrap(),
             "-o",
             out_bad.to_str().unwrap(),
         ])
         .output()
         .unwrap();
     assert!(!bad.status.success());
+}
+
+#[test]
+fn cli_diffs_two_wavs_with_mismatched_rates_to_wav() {
+    let dir = tempdir().unwrap();
+    let sr_full = 48_000;
+    let sr_voiceless = 44_100;
+    let full_frames = sr_full as usize * 2;
+    let voiceless_frames = sr_voiceless as usize * 2;
+
+    let backing_48 = make_sine(220.0, sr_full, full_frames, 0.45);
+    let backing_44 = make_sine(220.0, sr_voiceless, voiceless_frames, 0.45);
+    let vocal_48 = make_sine(880.0, sr_full, full_frames, 0.25);
+
+    let full_sig: Vec<f32> = backing_48
+        .iter()
+        .zip(&vocal_48)
+        .map(|(b, v)| b + v)
+        .collect();
+
+    let full_path = dir.path().join("full_48k.wav");
+    let voiceless_path = dir.path().join("voiceless_44k.wav");
+    let out_wav = dir.path().join("vocals.wav");
+
+    write_file(
+        &AudioBuffer::new(sr_full, vec![full_sig]).unwrap(),
+        &full_path,
+        OutputFormat::Wav,
+        BitDepth::Float32,
+    )
+    .unwrap();
+    write_file(
+        &AudioBuffer::new(sr_voiceless, vec![backing_44]).unwrap(),
+        &voiceless_path,
+        OutputFormat::Wav,
+        BitDepth::Int16,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_audiff"))
+        .args([
+            full_path.to_str().unwrap(),
+            voiceless_path.to_str().unwrap(),
+            "-o",
+            out_wav.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let decoded = decode_file(&out_wav).unwrap();
+    assert_eq!(decoded.sample_rate, sr_full);
+    assert_eq!(decoded.num_channels(), 1);
+    assert_eq!(decoded.num_frames(), full_frames);
+
+    // Check interior away from resampler edge transients.
+    let mut max_err = 0.0_f32;
+    for i in 4_000..(full_frames - 4_000) {
+        max_err = max_err.max((decoded.channels[0][i] - vocal_48[i]).abs());
+    }
+    assert!(
+        max_err < 1e-2,
+        "WAV-to-WAV residual error too high: {max_err}"
+    );
 }

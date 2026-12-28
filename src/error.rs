@@ -20,7 +20,7 @@ pub enum AudiffError {
     NoOverlap {
         offset_samples: i64,
         full_frames: usize,
-        inst_frames: usize,
+        voiceless_frames: usize,
     },
 }
 
@@ -36,11 +36,11 @@ impl fmt::Display for AudiffError {
             Self::NoOverlap {
                 offset_samples,
                 full_frames,
-                inst_frames,
+                voiceless_frames,
             } => write!(
                 f,
                 "tracks do not overlap at offset {offset_samples} samples \
-                 (full: {full_frames} frames, instrumental: {inst_frames} frames)"
+                 (full: {full_frames} frames, voiceless: {voiceless_frames} frames)"
             ),
         }
     }

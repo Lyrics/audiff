@@ -9,10 +9,10 @@ use crate::align::{Offset, apply_fractional_shift, find_alignment};
 use crate::audio::{AudioBuffer, decode_file};
 use crate::error::AudiffError;
 
-/// Vocal extraction algorithm used to diff the full track against the instrumental.
+/// Vocal extraction algorithm used to diff the full track against the voiceless track.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffMode {
-    /// Phase-coherent time-domain subtraction (`full - gain * instrumental`).
+    /// Phase-coherent time-domain subtraction (`full - gain * voiceless`).
     ///
     /// Produces the cleanest possible result when both files share the same lossless master.
     #[default]
@@ -46,7 +46,7 @@ impl FromStr for DiffMode {
     }
 }
 
-/// Controls the output duration when the full and instrumental tracks differ in length or offset.
+/// Controls the output duration when the full and voiceless tracks differ in length or offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DiffLength {
     /// Preserve the full track's full duration and timeline (un-overlapped regions are kept intact).
@@ -79,10 +79,10 @@ impl FromStr for DiffLength {
     }
 }
 
-/// Configuration for diffing a full track against an instrumental track.
+/// Configuration for diffing a full track against a voiceless (instrumental) track.
 #[derive(Debug, Clone)]
 pub struct DiffOptions {
-    /// Manual offset of the instrumental relative to the full track.
+    /// Manual offset of the voiceless track relative to the full track.
     ///
     /// When combined with `auto_align = true`, serves as the search center.
     pub offset: Option<Offset>,
@@ -92,11 +92,11 @@ pub struct DiffOptions {
     pub search_window_secs: f64,
     /// Enable sub-sample fractional delay alignment (windowed-sinc interpolation).
     pub sub_sample: bool,
-    /// Manual gain multiplier for the instrumental track.
+    /// Manual gain multiplier for the voiceless track.
     ///
     /// When `None`, the optimal least-squares gain is fitted automatically per channel.
     pub gain: Option<f32>,
-    /// Flip the polarity of the instrumental track before diffing.
+    /// Flip the polarity of the voiceless track before diffing.
     pub invert_phase: bool,
     /// Diffing algorithm (`Subtract` or `Spectral`).
     pub mode: DiffMode,
@@ -158,25 +158,25 @@ pub struct DiffOutput {
 /// Decodes two audio files from disk and computes their vocal-isolated diff.
 pub fn diff_files(
     full_path: &Path,
-    inst_path: &Path,
+    voiceless_path: &Path,
     options: &DiffOptions,
 ) -> Result<DiffOutput, AudiffError> {
     let full = decode_file(full_path)?;
-    let inst = decode_file(inst_path)?;
-    diff_buffers(&full, &inst, options)
+    let voiceless = decode_file(voiceless_path)?;
+    diff_buffers(&full, &voiceless, options)
 }
 
 /// Computes the vocal-isolated diff between two decoded `AudioBuffer`s.
 pub fn diff_buffers(
     full: &AudioBuffer,
-    inst: &AudioBuffer,
+    voiceless: &AudioBuffer,
     options: &DiffOptions,
 ) -> Result<DiffOutput, AudiffError> {
     if full.is_empty() {
         return Err(AudiffError::EmptyAudio("full"));
     }
-    if inst.is_empty() {
-        return Err(AudiffError::EmptyAudio("instrumental"));
+    if voiceless.is_empty() {
+        return Err(AudiffError::EmptyAudio("voiceless"));
     }
     if options.spectral_strength < 0.0 || !options.spectral_strength.is_finite() {
         return Err(AudiffError::InvalidOption(
@@ -190,18 +190,18 @@ pub fn diff_buffers(
     }
 
     let sr = full.sample_rate;
-    let inst_resampled = if inst.sample_rate != sr {
-        inst.resample(sr)?
+    let voiceless_resampled = if voiceless.sample_rate != sr {
+        voiceless.resample(sr)?
     } else {
-        inst.clone()
+        voiceless.clone()
     };
-    let inst_matched = inst_resampled.match_channels(full.num_channels())?;
+    let voiceless_matched = voiceless_resampled.match_channels(full.num_channels())?;
 
     let hint_samples = options.offset.map_or(0.0, |o| o.to_samples(sr));
     let (integer_offset, fractional_offset, alignment_confidence) = if options.auto_align {
         let aligned = find_alignment(
             full,
-            &inst_matched,
+            &voiceless_matched,
             hint_samples,
             options.search_window_secs,
             options.sub_sample,
@@ -221,37 +221,38 @@ pub fn diff_buffers(
         (int_off, frac_off, None)
     };
 
-    let inst_aligned = if options.sub_sample && fractional_offset.abs() >= 1e-4 {
-        apply_fractional_shift(&inst_matched, fractional_offset)
+    let voiceless_aligned = if options.sub_sample && fractional_offset.abs() >= 1e-4 {
+        apply_fractional_shift(&voiceless_matched, fractional_offset)
     } else {
-        inst_matched
+        voiceless_matched
     };
 
     let full_frames = full.num_frames();
-    let inst_frames = inst_aligned.num_frames();
+    let voiceless_frames = voiceless_aligned.num_frames();
 
     let full_start = integer_offset.max(0) as usize;
-    let inst_start = (-integer_offset).max(0) as usize;
+    let voiceless_start = (-integer_offset).max(0) as usize;
 
-    if full_start >= full_frames || inst_start >= inst_frames {
+    if full_start >= full_frames || voiceless_start >= voiceless_frames {
         return Err(AudiffError::NoOverlap {
             offset_samples: integer_offset,
             full_frames,
-            inst_frames,
+            voiceless_frames,
         });
     }
 
-    let overlap_frames = (full_frames - full_start).min(inst_frames - inst_start);
+    let overlap_frames = (full_frames - full_start).min(voiceless_frames - voiceless_start);
     let n_ch = full.num_channels();
 
     // Determine per-channel gain factor.
     let mut channel_gains = Vec::with_capacity(n_ch);
     for ch in 0..n_ch {
         let f_slice = &full.channels[ch][full_start..full_start + overlap_frames];
-        let i_slice = &inst_aligned.channels[ch][inst_start..inst_start + overlap_frames];
+        let v_slice =
+            &voiceless_aligned.channels[ch][voiceless_start..voiceless_start + overlap_frames];
         let mut gain = match options.gain {
             Some(g) => g,
-            None => estimate_least_squares_gain(f_slice, i_slice),
+            None => estimate_least_squares_gain(f_slice, v_slice),
         };
         if options.invert_phase {
             gain = -gain;
@@ -263,13 +264,14 @@ pub fn diff_buffers(
     let mut overlap_channels = Vec::with_capacity(n_ch);
     for (ch, &gain) in channel_gains.iter().enumerate() {
         let f_slice = &full.channels[ch][full_start..full_start + overlap_frames];
-        let i_slice = &inst_aligned.channels[ch][inst_start..inst_start + overlap_frames];
+        let v_slice =
+            &voiceless_aligned.channels[ch][voiceless_start..voiceless_start + overlap_frames];
 
         let diffed = match options.mode {
-            DiffMode::Subtract => subtract_time_domain(f_slice, i_slice, gain),
+            DiffMode::Subtract => subtract_time_domain(f_slice, v_slice, gain),
             DiffMode::Spectral => subtract_spectral_wiener(
                 f_slice,
-                i_slice,
+                v_slice,
                 gain,
                 options.spectral_strength,
                 options.spectral_floor,

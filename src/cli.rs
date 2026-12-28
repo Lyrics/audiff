@@ -25,15 +25,15 @@ struct Cli {
     /// Full audio file (with vocals)
     full: PathBuf,
 
-    /// Instrumental / backing audio file
-    instrumental: PathBuf,
+    /// Voiceless (instrumental) audio file
+    voiceless: PathBuf,
 
     /// Output file path (use "-" to write encoded audio to stdout; defaults to <full>_vocals.<ext>)
     #[arg(short = 'o', long = "output", value_name = "FILE")]
     output: Option<PathBuf>,
 
-    /// Instrumental offset relative to full track (e.g. 1.5s, -250ms, 4410smp, 1:02.5).
-    /// Positive values mean the instrumental starts later on the full track's timeline.
+    /// Voiceless track offset relative to full track (e.g. 1.5s, -250ms, 4410smp, 1:02.5).
+    /// Positive values mean the voiceless track starts later on the full track's timeline.
     #[arg(
         short = 't',
         long = "offset",
@@ -60,7 +60,7 @@ struct Cli {
     #[arg(long = "no-sub-sample")]
     no_sub_sample: bool,
 
-    /// Manual gain multiplier for the instrumental track (default: auto-fit per channel)
+    /// Manual gain multiplier for the voiceless track (default: auto-fit per channel)
     #[arg(
         short = 'g',
         long = "gain",
@@ -69,7 +69,7 @@ struct Cli {
     )]
     gain: Option<f32>,
 
-    /// Invert polarity of the instrumental track
+    /// Invert polarity of the voiceless track
     #[arg(short = 'p', long = "invert-phase")]
     invert_phase: bool,
 
@@ -180,7 +180,7 @@ fn run(cli: Cli) -> Result<(), AudiffError> {
         normalize: cli.normalize,
     };
 
-    let output = diff_files(&cli.full, &cli.instrumental, &options)?;
+    let output = diff_files(&cli.full, &cli.voiceless, &options)?;
 
     if is_stdout {
         let bytes = match format {

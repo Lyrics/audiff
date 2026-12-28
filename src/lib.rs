@@ -1,4 +1,4 @@
-//! `audiff` — isolate vocals by diffing a full track against its instrumental.
+//! `audiff` — isolate vocals by diffing a full track against its voiceless (instrumental) version.
 //!
 //! The core library decodes common audio formats (MP3, FLAC, WAV, OGG/Vorbis, AAC,
 //! ALAC, AIFF), handles mismatched sample rates and channel layouts, supports both
