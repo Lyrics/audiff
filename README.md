@@ -1,2 +1,88 @@
 # audiff
-Vocal isolation tool
+
+CLI tool and Rust library for isolating vocals by diffing a full track against its instrumental version.
+
+Built as a lightweight, compiled, zero-runtime-dependency helper for lyrics transcription.
+
+## Features
+
+- **Wide input format support** via pure-Rust [`symphonia`](https://github.com/pdeljanov/Symphonia): MP3, FLAC, WAV, OGG/Vorbis, AAC, ALAC, AIFF.
+- **Lossless output**: 16-bit / 24-bit / 32-bit-float WAV and 16-bit / 24-bit FLAC (or stdout piping via `-o -`).
+- **Flexible offsets**: manual offsets in seconds (`1.5s`), milliseconds (`-250ms`), samples (`4410smp`), or timestamps (`1:02.5`), plus `--auto-align` using two-stage regularized GCC-PHAT FFT cross-correlation and sub-sample windowed-sinc refinement.
+- **Mismatched tracks handled automatically**: resamples differing sample rates (with filter-delay compensation), adapts mono/stereo mismatches, and fits optimal per-channel least-squares gain (including inverted polarity).
+- **Two diffing modes**:
+  - `subtract` (default): phase-coherent time-domain subtraction (`full - gain * instrumental`) — sharpest results on matching lossless masters.
+  - `spectral`: phase-tolerant STFT Wiener spectral subtraction — helpful for MP3/AAC files or tracks with slight EQ/phase drift.
+- **Library-first architecture**: `src/lib.rs` exposes the full DSP & I/O API with `cli` gated behind an optional Cargo feature (`default-features = false` builds the pure library).
+
+## Usage
+
+```bash
+# Auto-align and subtract two FLAC/MP3/WAV files
+audiff song.flac instrumental.flac --auto-align -o vocals.flac
+
+# Specify a manual offset (instrumental starts 1.25s later in the full track)
+audiff song.mp3 instrumental.mp3 -t 1.25s -o vocals.wav
+
+# Instrumental has 350ms of extra lead-in before the full song starts
+audiff song.mp3 instrumental.mp3 -t -350ms -o vocals.wav
+
+# Use spectral mode for lossy MP3s, normalize output, and mix to mono
+audiff song.mp3 instrumental.mp3 -a -m spectral -M -n -o vocals.wav
+
+# Keep only the overlapping region where both files are present
+audiff song.flac instrumental.flac -a -l overlap -o vocals.flac
+```
+
+### Offset Sign Convention
+
+- **Positive offset** (`+1.5s`, `4410smp`): the instrumental starts *later* on the full track's timeline (`full[t]` aligns with `inst[t - offset]`).
+- **Negative offset** (`-250ms`, `-0:02.5`): the instrumental has extra audio *before* the full track starts (`full[t]` aligns with `inst[t + |offset|]`).
+
+## Using as a Rust Library
+
+```toml
+[dependencies]
+audiff = { path = "../audiff", default-features = false }
+```
+
+```rust
+use std::path::Path;
+use audiff::{BitDepth, DiffOptions, OutputFormat, diff_files, write_file};
+
+let options = DiffOptions {
+    auto_align: true,
+    normalize: true,
+    ..Default::default()
+};
+
+let output = diff_files(
+    Path::new("song.flac"),
+    Path::new("instrumental.flac"),
+    &options,
+)?;
+
+write_file(&output.buffer, Path::new("vocals.flac"), OutputFormat::Flac, BitDepth::Int24)?;
+```
+
+## Building & Testing
+
+With a local Rust toolchain:
+
+```bash
+make TEST
+make LINT
+make BUILD
+```
+
+Or isolated inside Docker/Podman (no host Rust toolchain required):
+
+```bash
+make test
+make lint
+make build
+```
+
+## License
+
+0BSD — see [LICENSE](LICENSE).
