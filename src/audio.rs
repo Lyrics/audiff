@@ -4,6 +4,7 @@ use std::io::{Cursor, Seek, Write};
 use std::path::Path;
 use std::str::FromStr;
 
+use audio2mp3_core::{Bitrate as LameBitrate, EncoderConfig, Mp3Encoder};
 use flacenc::bitsink::ByteSink;
 use flacenc::component::BitRepr;
 use flacenc::error::Verify;
@@ -296,6 +297,7 @@ impl AudioBuffer {
 pub enum OutputFormat {
     Wav,
     Flac,
+    Mp3,
 }
 
 impl OutputFormat {
@@ -305,6 +307,7 @@ impl OutputFormat {
         match ext.as_str() {
             "wav" | "wave" => Some(Self::Wav),
             "flac" => Some(Self::Flac),
+            "mp3" => Some(Self::Mp3),
             _ => None,
         }
     }
@@ -314,6 +317,7 @@ impl OutputFormat {
         match self {
             Self::Wav => "wav",
             Self::Flac => "flac",
+            Self::Mp3 => "mp3",
         }
     }
 }
@@ -323,6 +327,7 @@ impl fmt::Display for OutputFormat {
         match self {
             Self::Wav => f.write_str("wav"),
             Self::Flac => f.write_str("flac"),
+            Self::Mp3 => f.write_str("mp3"),
         }
     }
 }
@@ -334,8 +339,76 @@ impl FromStr for OutputFormat {
         match s.trim().to_ascii_lowercase().as_str() {
             "wav" | "wave" => Ok(Self::Wav),
             "flac" => Ok(Self::Flac),
+            "mp3" => Ok(Self::Mp3),
             other => Err(AudiffError::InvalidOption(format!(
-                "unsupported output format '{other}' (expected 'wav' or 'flac')"
+                "unsupported output format '{other}' (expected 'wav', 'flac', or 'mp3')"
+            ))),
+        }
+    }
+}
+
+/// Constant bitrate (CBR) options for MP3 output encoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mp3Bitrate {
+    Kbps96,
+    Kbps128,
+    Kbps160,
+    #[default]
+    Kbps192,
+    Kbps256,
+    Kbps320,
+}
+
+impl Mp3Bitrate {
+    /// Bitrate value in kilobits per second.
+    pub fn kbps(self) -> u16 {
+        match self {
+            Self::Kbps96 => 96,
+            Self::Kbps128 => 128,
+            Self::Kbps160 => 160,
+            Self::Kbps192 => 192,
+            Self::Kbps256 => 256,
+            Self::Kbps320 => 320,
+        }
+    }
+
+    fn to_encoder_bitrate(self) -> LameBitrate {
+        match self {
+            Self::Kbps96 => LameBitrate::Kbps96,
+            Self::Kbps128 => LameBitrate::Kbps128,
+            Self::Kbps160 => LameBitrate::Kbps160,
+            Self::Kbps192 => LameBitrate::Kbps192,
+            Self::Kbps256 => LameBitrate::Kbps256,
+            Self::Kbps320 => LameBitrate::Kbps320,
+        }
+    }
+}
+
+impl fmt::Display for Mp3Bitrate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.kbps())
+    }
+}
+
+impl FromStr for Mp3Bitrate {
+    type Err = AudiffError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim().to_ascii_lowercase();
+        let num = trimmed
+            .strip_suffix("kbps")
+            .or_else(|| trimmed.strip_suffix('k'))
+            .unwrap_or(&trimmed)
+            .trim();
+        match num {
+            "96" => Ok(Self::Kbps96),
+            "128" => Ok(Self::Kbps128),
+            "160" => Ok(Self::Kbps160),
+            "192" => Ok(Self::Kbps192),
+            "256" => Ok(Self::Kbps256),
+            "320" => Ok(Self::Kbps320),
+            _ => Err(AudiffError::InvalidOption(format!(
+                "unsupported MP3 bitrate '{s}' (expected 96, 128, 160, 192, 256, or 320)"
             ))),
         }
     }
@@ -645,12 +718,88 @@ pub fn encode_flac(buffer: &AudioBuffer, bit_depth: BitDepth) -> Result<Vec<u8>,
     Ok(sink.as_slice().to_vec())
 }
 
-/// Writes an `AudioBuffer` to disk in the requested format and bit depth.
+/// Encodes an `AudioBuffer` as MPEG-1 Layer III (MP3) bytes in memory using a pure-Rust encoder.
+///
+/// MPEG-1 Layer III supports 32 kHz, 44.1 kHz, and 48 kHz mono/stereo audio; buffers with
+/// other sample rates or more than 2 channels are automatically resampled / adapted.
+pub fn encode_mp3(buffer: &AudioBuffer, bitrate: Mp3Bitrate) -> Result<Vec<u8>, AudiffError> {
+    if buffer.is_empty() {
+        return Err(AudiffError::EmptyAudio("output"));
+    }
+
+    let adapted_rate = match buffer.sample_rate {
+        32_000 | 44_100 | 48_000 => buffer.clone(),
+        sr if sr > 44_100 => buffer.resample(48_000)?,
+        _ => buffer.resample(44_100)?,
+    };
+
+    let prepared = if adapted_rate.num_channels() > 2 {
+        adapted_rate.match_channels(2)?
+    } else {
+        adapted_rate
+    };
+
+    let ch_count = prepared.num_channels();
+    let frames = prepared.num_frames();
+    let mut pcm = Vec::with_capacity(frames * ch_count);
+    for frame in 0..frames {
+        for ch in &prepared.channels {
+            pcm.push(quantize_i16(ch[frame]));
+        }
+    }
+
+    let config = EncoderConfig {
+        sample_rate: prepared.sample_rate,
+        channels: ch_count as u8,
+        bitrate: bitrate.to_encoder_bitrate(),
+    };
+
+    let mut encoder = Mp3Encoder::new(config)
+        .map_err(|e| AudiffError::Encode(format!("MP3 init failed: {e}")))?;
+
+    let mut mp3_bytes = Vec::new();
+    let info_frame_enabled = encoder.enable_info_frame().is_ok();
+    if info_frame_enabled {
+        mp3_bytes.resize(encoder.info_frame_size(), 0);
+    }
+
+    encoder
+        .encode(&pcm, &mut mp3_bytes)
+        .map_err(|e| AudiffError::Encode(format!("MP3 encode failed: {e}")))?;
+    encoder
+        .flush(&mut mp3_bytes)
+        .map_err(|e| AudiffError::Encode(format!("MP3 flush failed: {e}")))?;
+
+    if info_frame_enabled {
+        let info_len = encoder.info_frame_size();
+        if mp3_bytes.len() >= info_len {
+            encoder
+                .info_frame_into(&mut mp3_bytes[..info_len])
+                .map_err(|e| AudiffError::Encode(format!("MP3 info frame failed: {e}")))?;
+        }
+    }
+
+    Ok(mp3_bytes)
+}
+
+/// Writes an `AudioBuffer` to disk in the requested format and bit depth
+/// (using the default 192 kbps bitrate for MP3 output).
 pub fn write_file(
     buffer: &AudioBuffer,
     path: &Path,
     format: OutputFormat,
     bit_depth: BitDepth,
+) -> Result<(), AudiffError> {
+    write_file_with_bitrate(buffer, path, format, bit_depth, Mp3Bitrate::default())
+}
+
+/// Writes an `AudioBuffer` to disk with explicit bit depth (WAV/FLAC) and bitrate (MP3).
+pub fn write_file_with_bitrate(
+    buffer: &AudioBuffer,
+    path: &Path,
+    format: OutputFormat,
+    bit_depth: BitDepth,
+    mp3_bitrate: Mp3Bitrate,
 ) -> Result<(), AudiffError> {
     match format {
         OutputFormat::Wav => {
@@ -660,6 +809,11 @@ pub fn write_file(
         }
         OutputFormat::Flac => {
             let bytes = encode_flac(buffer, bit_depth)?;
+            std::fs::write(path, bytes)?;
+            Ok(())
+        }
+        OutputFormat::Mp3 => {
+            let bytes = encode_mp3(buffer, mp3_bitrate)?;
             std::fs::write(path, bytes)?;
             Ok(())
         }
@@ -744,5 +898,27 @@ mod tests {
             max_err < 5e-3,
             "resample phase/amplitude error too high: {max_err}"
         );
+    }
+
+    #[test]
+    fn mp3_roundtrip_decode_stereo_and_resampled() {
+        // Stereo 44.1 kHz
+        let buf = sine_buffer(440.0, 44_100, 44_100, 2);
+        let mp3_bytes = encode_mp3(&buf, Mp3Bitrate::Kbps192).unwrap();
+        assert!(!mp3_bytes.is_empty());
+
+        let decoded = decode_bytes(mp3_bytes, Some("mp3")).unwrap();
+        assert_eq!(decoded.sample_rate, 44_100);
+        assert_eq!(decoded.num_channels(), 2);
+        assert!(decoded.num_frames() >= 40_000);
+        assert!(decoded.rms() > 0.25);
+
+        // Non-MPEG-1 sample rate (22.05 kHz mono) auto-resamples to 44.1 kHz.
+        let low_sr = sine_buffer(440.0, 22_050, 22_050, 1);
+        let mp3_low = encode_mp3(&low_sr, Mp3Bitrate::Kbps128).unwrap();
+        let decoded_low = decode_bytes(mp3_low, Some("mp3")).unwrap();
+        assert_eq!(decoded_low.sample_rate, 44_100);
+        assert_eq!(decoded_low.num_channels(), 1);
+        assert!(decoded_low.rms() > 0.25);
     }
 }

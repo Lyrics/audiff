@@ -16,6 +16,7 @@ include = [
 license = "0BSD"
 
 [dependencies]
+audio2mp3-core = "0.2" # Used for pure-Rust MP3 encoding
 clap = { version = "4.6", features = ["derive"], optional = true } # Used for processing CLI arguments
 flacenc = "0.5" # Used for encoding FLAC output
 hound = "3.5" # Used for encoding WAV output

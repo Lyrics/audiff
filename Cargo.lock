@@ -62,6 +62,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 name = "audiff"
 version = "0.1.0"
 dependencies = [
+ "audio2mp3-core",
  "clap",
  "flacenc",
  "hound",
@@ -71,6 +72,12 @@ dependencies = [
  "symphonia",
  "tempfile",
 ]
+
+[[package]]
+name = "audio2mp3-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "90a29bb6aae828cd82b705981f5340fba5d13f2175ded67d60b81420d4afb31a"
 
 [[package]]
 name = "autocfg"

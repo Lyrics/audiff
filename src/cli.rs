@@ -5,8 +5,8 @@ use std::process;
 use clap::Parser;
 
 use audiff::{
-    AudiffError, BitDepth, DiffLength, DiffMode, DiffOptions, Offset, OutputFormat, diff_files,
-    encode_flac, encode_wav_bytes, write_file,
+    AudiffError, BitDepth, DiffLength, DiffMode, DiffOptions, Mp3Bitrate, Offset, OutputFormat,
+    diff_files, encode_flac, encode_mp3, encode_wav_bytes, write_file_with_bitrate,
 };
 
 const ASCII: &str = "\
@@ -103,11 +103,11 @@ struct Cli {
     )]
     length: DiffLength,
 
-    /// Output format: wav or flac (inferred from --output extension when omitted)
+    /// Output format: wav, flac, or mp3 (inferred from --output extension when omitted)
     #[arg(short = 'F', long = "format", value_name = "FORMAT")]
     format: Option<OutputFormat>,
 
-    /// Output bit depth: 16, 24 (default), or 32f (WAV only)
+    /// Output bit depth for WAV/FLAC: 16, 24 (default), or 32f (WAV only)
     #[arg(
         short = 'b',
         long = "bit-depth",
@@ -115,6 +115,15 @@ struct Cli {
         default_value = "24"
     )]
     bit_depth: BitDepth,
+
+    /// Output CBR bitrate in kbps for MP3: 96, 128, 160, 192 (default), 256, or 320
+    #[arg(
+        short = 'B',
+        long = "bitrate",
+        value_name = "KBPS",
+        default_value = "192"
+    )]
+    bitrate: Mp3Bitrate,
 
     /// Downmix output to mono
     #[arg(short = 'M', long = "mono")]
@@ -143,12 +152,17 @@ fn run(cli: Cli) -> Result<(), AudiffError> {
 
     let format = match cli.format {
         Some(fmt) => fmt,
-        None => cli
-            .output
-            .as_deref()
-            .filter(|p| *p != Path::new("-"))
-            .and_then(OutputFormat::from_path)
-            .unwrap_or(OutputFormat::Wav),
+        None => match cli.output.as_deref().filter(|p| *p != Path::new("-")) {
+            Some(path) if path.extension().is_some() => {
+                OutputFormat::from_path(path).ok_or_else(|| {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    AudiffError::InvalidOption(format!(
+                        "unsupported output extension '.{ext}' (expected .wav, .flac, or .mp3, or specify --format)"
+                    ))
+                })?
+            }
+            _ => OutputFormat::Wav,
+        },
     };
 
     let options = DiffOptions {
@@ -172,6 +186,7 @@ fn run(cli: Cli) -> Result<(), AudiffError> {
         let bytes = match format {
             OutputFormat::Wav => encode_wav_bytes(&output.buffer, cli.bit_depth)?,
             OutputFormat::Flac => encode_flac(&output.buffer, cli.bit_depth)?,
+            OutputFormat::Mp3 => encode_mp3(&output.buffer, cli.bitrate)?,
         };
         let mut stdout = io::stdout().lock();
         stdout.write_all(&bytes)?;
@@ -180,7 +195,13 @@ fn run(cli: Cli) -> Result<(), AudiffError> {
         let out_path = cli
             .output
             .unwrap_or_else(|| default_output_path(&cli.full, format));
-        write_file(&output.buffer, &out_path, format, cli.bit_depth)?;
+        write_file_with_bitrate(
+            &output.buffer,
+            &out_path,
+            format,
+            cli.bit_depth,
+            cli.bitrate,
+        )?;
         if !cli.quiet {
             eprintln!("Wrote: {}", out_path.display());
         }

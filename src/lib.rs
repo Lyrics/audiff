@@ -15,8 +15,8 @@ pub use crate::align::{
     AlignmentResult, Offset, apply_fractional_shift, find_alignment, parse_offset,
 };
 pub use crate::audio::{
-    AudioBuffer, BitDepth, OutputFormat, decode_bytes, decode_file, encode_flac, encode_wav,
-    encode_wav_bytes, write_file,
+    AudioBuffer, BitDepth, Mp3Bitrate, OutputFormat, decode_bytes, decode_file, encode_flac,
+    encode_mp3, encode_wav, encode_wav_bytes, write_file, write_file_with_bitrate,
 };
 pub use crate::diff::{
     DiffLength, DiffMode, DiffOptions, DiffOutput, DiffReport, diff_buffers, diff_files,

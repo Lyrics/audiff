@@ -155,3 +155,71 @@ fn cli_auto_aligns_negative_offset_and_outputs_flac() {
     let rmse = (err_sq / count as f64).sqrt();
     assert!(rmse < 5e-3, "auto-aligned residual RMSE too high: {rmse}");
 }
+
+#[test]
+fn cli_outputs_mp3_and_rejects_unknown_extension() {
+    let dir = tempdir().unwrap();
+    let sr = 44_100;
+    let frames = sr as usize * 2;
+
+    let inst_l = make_sine(220.0, sr, frames, 0.45);
+    let inst_r = make_sine(330.0, sr, frames, 0.45);
+    let vocal = make_sine(880.0, sr, frames, 0.25);
+
+    let full_l: Vec<f32> = inst_l.iter().zip(&vocal).map(|(i, v)| i + v).collect();
+    let full_r: Vec<f32> = inst_r.iter().zip(&vocal).map(|(i, v)| i + v).collect();
+
+    let full_path = dir.path().join("full.wav");
+    let inst_path = dir.path().join("inst.wav");
+    let out_mp3 = dir.path().join("vocals.mp3");
+    let out_bad = dir.path().join("vocals.xyz");
+
+    write_file(
+        &AudioBuffer::new(sr, vec![full_l, full_r]).unwrap(),
+        &full_path,
+        OutputFormat::Wav,
+        BitDepth::Int16,
+    )
+    .unwrap();
+    write_file(
+        &AudioBuffer::new(sr, vec![inst_l, inst_r]).unwrap(),
+        &inst_path,
+        OutputFormat::Wav,
+        BitDepth::Int16,
+    )
+    .unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_audiff"))
+        .args([
+            full_path.to_str().unwrap(),
+            inst_path.to_str().unwrap(),
+            "--bitrate",
+            "256",
+            "-o",
+            out_mp3.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let decoded = decode_file(&out_mp3).unwrap();
+    assert_eq!(decoded.sample_rate, sr);
+    assert_eq!(decoded.num_channels(), 2);
+    assert!(decoded.num_frames() >= frames - 4_096);
+
+    // Unknown output extension without explicit --format should fail cleanly.
+    let bad = Command::new(env!("CARGO_BIN_EXE_audiff"))
+        .args([
+            full_path.to_str().unwrap(),
+            inst_path.to_str().unwrap(),
+            "-o",
+            out_bad.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+}
